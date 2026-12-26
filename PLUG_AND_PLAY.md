@@ -23,7 +23,7 @@ fn main() {
     let readings = vec![92.0, 55.0, 12.8];
 
     for ((name, threshold), value) in thresholds.iter().zip(&readings) {
-        let trit = to_trit(*value, threshold);
+        let trit = to_trit(*value, threshold).unwrap();
         let status = match trit { -1 => "LOW", 0 => "OK", 1 => "HIGH", _ => "?" };
         println!("{}: {:.1} → {} ({})", name, value, trit, status);
     }
@@ -60,7 +60,7 @@ fn main() {
     ];
 
     // Convert → pack → evaluate
-    let state = TernaryRoomState::from_sensors(&sensor_values, &thresholds);
+    let state = TernaryRoomState::from_sensors(&sensor_values, &thresholds).unwrap();
     println!("Ternary state: {}", state);
     println!("Packed: 0x{:08X}", state.pack());
 
@@ -92,15 +92,15 @@ fn main() {
     let room_votes: Vec<i8> = vec![1, 1, 0, 1, -1];  // 5 rooms
 
     // Majority vote (quorum = 3)
-    let result = FleetVote::majority(&room_votes, 3);
+    let result = FleetVote::majority(&room_votes, 3).unwrap();
     println!("Fleet consensus: {} (quorum: {})",
         match result.consensus { 1 => "ALERT", -1 => "UNDER", _ => "NORMAL" },
         if result.quorum_met { "met" } else { "NOT met" },
     );
 
     // Compress tick history
-    let normal = TernaryRoomState::new(vec![0, 0, 0, 0]);
-    let alert  = TernaryRoomState::new(vec![1, 0, -1, 0]);
+    let normal = TernaryRoomState::new(vec![0, 0, 0, 0]).unwrap();
+    let alert  = TernaryRoomState::new(vec![1, 0, -1, 0]).unwrap();
 
     // ↓ Replace with your actual history ↓
     let history: Vec<TernaryRoomState> = (0..1000).map(|i| {

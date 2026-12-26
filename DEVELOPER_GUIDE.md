@@ -12,7 +12,7 @@ The ternary representation is the key insight: once sensor data is reduced to th
 
 ### Data Flow
 
-```
+```text
 f64 sensor values
        │
        ▼
@@ -75,7 +75,7 @@ Key operations:
 
 Evaluates a `TernaryRoomState` and produces an alarm classification:
 
-```rust
+```text
 pub struct TernaryAlarm {
     non_zero_count: usize,
     alarm_trits: Vec<i8>,      // Only non-zero trits
@@ -128,7 +128,7 @@ Two lossless compression strategies for tick history:
 
 **RLE (Run-Length Encoding):** Compresses consecutive identical states into `(state, count)` pairs. A room that's normal for 800 ticks becomes one run: `({0,0,...}, 800)`.
 
-```rust
+```text
 pub struct DeltaCompressed {
     pub initial: TernaryRoomState,
     pub deltas: Vec<Vec<(usize, i8)>>,  // Per-tick changes

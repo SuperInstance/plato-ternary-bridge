@@ -4,6 +4,7 @@
 //! constant ternary values.
 
 use crate::room_state::TernaryRoomState;
+use crate::TernaryError;
 
 /// A delta entry: which trit positions changed and to what value.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -51,48 +52,56 @@ pub struct RleCompressed {
 /// Compression engine for ternary room state histories.
 pub struct TernaryCompression;
 
+/// Most states `rle_decode` will produce.
+pub const MAX_DECODED: usize = 1_000_000;
+
 impl TernaryCompression {
     /// Delta-encode a history of room states.
     /// Stores only the changes between consecutive ticks.
-    pub fn delta_encode(history: &[TernaryRoomState]) -> Option<DeltaCompressed> {
-        if history.is_empty() {
-            return None;
+    pub fn delta_encode(history: &[TernaryRoomState]) -> Result<DeltaCompressed, TernaryError> {
+        let Some(first) = history.first() else {
+            return Err(TernaryError("the history is empty".into()));
+        };
+        if history.iter().any(|s| s.len() != first.len()) {
+            return Err(TernaryError("the states differ in length".into()));
         }
-
-        let initial = history[0].clone();
-        let trit_count = initial.len();
-        let mut deltas = Vec::with_capacity(history.len().saturating_sub(1));
-
-        for i in 1..history.len() {
-            let mut changes = Vec::new();
-            for pos in 0..trit_count {
-                if history[i].trits()[pos] != history[i - 1].trits()[pos] {
-                    changes.push((pos, history[i].trits()[pos]));
-                }
-            }
-            deltas.push(DeltaEntry::new(changes));
-        }
-
-        Some(DeltaCompressed { initial, deltas })
+        let deltas = history
+            .windows(2)
+            .map(|pair| {
+                let changes = pair[1]
+                    .trits()
+                    .iter()
+                    .zip(pair[0].trits())
+                    .enumerate()
+                    .filter(|(_, (new, old))| new != old)
+                    .map(|(pos, (new, _))| (pos, *new))
+                    .collect();
+                DeltaEntry::new(changes)
+            })
+            .collect();
+        Ok(DeltaCompressed {
+            initial: first.clone(),
+            deltas,
+        })
     }
 
     /// Decompress delta-encoded history back to original ticks.
-    pub fn delta_decode(compressed: &DeltaCompressed) -> Vec<TernaryRoomState> {
-        let mut result = vec![compressed.initial.clone()];
-        let trit_count = compressed.initial.len();
+    pub fn delta_decode(
+        compressed: &DeltaCompressed,
+    ) -> Result<Vec<TernaryRoomState>, TernaryError> {
         let mut current = compressed.initial.clone();
-
+        let mut result = vec![current.clone()];
         for delta in &compressed.deltas {
-            let mut next_trits = current.trits().to_vec();
-            for &(pos, val) in &delta.changes {
-                next_trits[pos] = val;
+            let mut trits = current.trits().to_vec();
+            for &(pos, value) in &delta.changes {
+                *trits
+                    .get_mut(pos)
+                    .ok_or_else(|| TernaryError(format!("no trit at position {pos}")))? = value;
             }
-            let next = TernaryRoomState::new(next_trits);
-            result.push(next.clone());
-            current = next;
+            current = TernaryRoomState::new(trits)?;
+            result.push(current.clone());
         }
-
-        result
+        Ok(result)
     }
 
     /// RLE-encode a history of room states.
@@ -117,21 +126,25 @@ impl TernaryCompression {
     }
 
     /// Decompress RLE-encoded history back to original ticks.
-    pub fn rle_decode(compressed: &RleCompressed) -> Vec<TernaryRoomState> {
-        let mut result = Vec::new();
+    pub fn rle_decode(compressed: &RleCompressed) -> Result<Vec<TernaryRoomState>, TernaryError> {
+        let total = compressed
+            .runs
+            .iter()
+            .try_fold(0usize, |sum, run| sum.checked_add(run.count))
+            .filter(|&n| n <= MAX_DECODED)
+            .ok_or_else(|| TernaryError(format!("more than {MAX_DECODED} states")))?;
+        let mut result = Vec::with_capacity(total);
         for run in &compressed.runs {
-            for _ in 0..run.count {
-                result.push(run.state.clone());
-            }
+            result.extend(std::iter::repeat_n(run.state.clone(), run.count));
         }
-        result
+        Ok(result)
     }
 
     /// Compress and decompress to verify lossless round-trip.
     pub fn roundtrip_check(history: &[TernaryRoomState]) -> bool {
-        if let Some(compressed) = Self::delta_encode(history) {
+        if let Ok(compressed) = Self::delta_encode(history) {
             let decompressed = Self::delta_decode(&compressed);
-            decompressed == history
+            decompressed.is_ok_and(|d| d == history)
         } else {
             history.is_empty()
         }
@@ -143,13 +156,13 @@ mod tests {
     use super::*;
 
     fn make_state(trits: Vec<i8>) -> TernaryRoomState {
-        TernaryRoomState::new(trits)
+        TernaryRoomState::new(trits).unwrap()
     }
 
     #[test]
     fn delta_encode_empty() {
         let result = TernaryCompression::delta_encode(&[]);
-        assert!(result.is_none());
+        assert!(result.is_err());
     }
 
     #[test]
@@ -168,7 +181,7 @@ mod tests {
             make_state(vec![1, 0, 0]),
         ];
         let compressed = TernaryCompression::delta_encode(&history).unwrap();
-        let decompressed = TernaryCompression::delta_decode(&compressed);
+        let decompressed = TernaryCompression::delta_decode(&compressed).unwrap();
         assert_eq!(decompressed, history);
     }
 
@@ -200,7 +213,7 @@ mod tests {
             make_state(vec![1, 0]),
         ];
         let compressed = TernaryCompression::rle_encode(&history);
-        let decompressed = TernaryCompression::rle_decode(&compressed);
+        let decompressed = TernaryCompression::rle_decode(&compressed).unwrap();
         assert_eq!(decompressed, history);
     }
 
@@ -208,7 +221,7 @@ mod tests {
     fn rle_empty() {
         let compressed = TernaryCompression::rle_encode(&[]);
         assert!(compressed.runs.is_empty());
-        let decompressed = TernaryCompression::rle_decode(&compressed);
+        let decompressed = TernaryCompression::rle_decode(&compressed).unwrap();
         assert!(decompressed.is_empty());
     }
 
@@ -236,7 +249,7 @@ mod tests {
             }
         }
         let compressed = TernaryCompression::delta_encode(&history).unwrap();
-        let decompressed = TernaryCompression::delta_decode(&compressed);
+        let decompressed = TernaryCompression::delta_decode(&compressed).unwrap();
         assert_eq!(decompressed.len(), 1000);
         assert_eq!(decompressed, history);
     }
