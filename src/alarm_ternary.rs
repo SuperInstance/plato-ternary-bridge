@@ -114,7 +114,15 @@ impl std::fmt::Display for TernaryAlarm {
                 self.priority,
                 self.alarmed_indices
                     .iter()
-                    .map(|&i| format!("{}:{}", i, if self.state.trits()[i] == 1 { "+1" } else { "-1" }))
+                    .map(|&i| format!(
+                        "{}:{}",
+                        i,
+                        if self.state.trits()[i] == 1 {
+                            "+1"
+                        } else {
+                            "-1"
+                        }
+                    ))
                     .collect::<Vec<_>>()
                     .join(","),
                 self.alarm_vector()

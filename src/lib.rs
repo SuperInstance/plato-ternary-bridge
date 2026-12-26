@@ -70,8 +70,20 @@ mod integration_tests {
         let state_b = TernaryRoomState::new(vec![1, -1, 0, 0]);
 
         // Extract dominant vote per room (sum of trits)
-        let vote_a: i8 = if state_a.trits().iter().sum::<i8>() > 0 { 1 } else if state_a.trits().iter().sum::<i8>() < 0 { -1 } else { 0 };
-        let vote_b: i8 = if state_b.trits().iter().sum::<i8>() > 0 { 1 } else if state_b.trits().iter().sum::<i8>() < 0 { -1 } else { 0 };
+        let vote_a: i8 = if state_a.trits().iter().sum::<i8>() > 0 {
+            1
+        } else if state_a.trits().iter().sum::<i8>() < 0 {
+            -1
+        } else {
+            0
+        };
+        let vote_b: i8 = if state_b.trits().iter().sum::<i8>() > 0 {
+            1
+        } else if state_b.trits().iter().sum::<i8>() < 0 {
+            -1
+        } else {
+            0
+        };
 
         assert_eq!(vote_a, 1);
         assert_eq!(vote_b, 0);
