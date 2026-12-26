@@ -35,7 +35,7 @@ fn main() {
 
     let readings = [15.0, 20.0, 30.0, 22.0, 10.0];
     for reading in readings {
-        let trit = to_trit(reading, &threshold);
+        let trit = to_trit(reading, &threshold).unwrap();
         let label = match trit {
             -1 => "COLD ❄️",
              0 => "OK ✓",
@@ -48,7 +48,7 @@ fn main() {
 ```
 
 Output:
-```
+```text
 15.0°C → COLD ❄️ (trit: -1)
 20.0°C → OK ✓ (trit: 0)
 30.0°C → HOT 🔥 (trit: 1)
@@ -76,7 +76,7 @@ fn main() {
         TernaryThreshold::range(10.0, 14.0),   // battery_voltage
     ];
 
-    let state = TernaryRoomState::from_sensors(&sensor_values, &thresholds);
+    let state = TernaryRoomState::from_sensors(&sensor_values, &thresholds).unwrap();
     println!("Room state: {}", state);
     println!("Trits: {:?}", state.trits());
 
@@ -85,14 +85,14 @@ fn main() {
     println!("Packed: 0x{:08X} ({} bytes)", packed, 4);
 
     // Unpack on the other side
-    let unpacked = TernaryRoomState::unpack(packed, 4);
+    let unpacked = TernaryRoomState::unpack(packed, 4).unwrap();
     assert_eq!(state, unpacked);
     println!("Round-trip: ✓");
 }
 ```
 
 Output:
-```
+```text
 Room state: {0,+1,0,+1}
 Trits: [0, 1, 0, 1]
 Packed: 0x00000005 (4 bytes)
@@ -109,7 +109,7 @@ use plato_ternary_bridge::room_state::TernaryRoomState;
 
 fn main() {
     // A room with 2 normal sensors and 3 alarming ones
-    let state = TernaryRoomState::new(vec![0, -1, 1, 0, -1, 1, -1, 0]);
+    let state = TernaryRoomState::new(vec![0, -1, 1, 0, -1, 1, -1, 0]).unwrap();
 
     let alarm = TernaryAlarm::evaluate(state);
 
@@ -121,7 +121,7 @@ fn main() {
 ```
 
 Output:
-```
+```text
 Alarm? YES
 Alarmed sensors: 5/8
 Priority: High
@@ -143,22 +143,22 @@ fn main() {
     let votes = [1, 1, 1, -1, 0];
 
     // Majority vote with quorum of 3
-    let result = FleetVote::majority(&votes, 3);
+    let result = FleetVote::majority(&votes, 3).unwrap();
     println!("Majority vote: {} (quorum: {})",
         result.consensus,
         if result.quorum_met { "met" } else { "NOT met" },
     );
 
     // Strict consensus (>60% supermajority)
-    let consensus = FleetVote::consensus(&votes, 3);
+    let consensus = FleetVote::consensus(&votes, 3).unwrap();
     println!("Consensus: {} ({:.0}% positive)",
         consensus.consensus,
-        consensus.pos_count as f64 / votes.len() as f64 * 100.0,
+        consensus.counts[2] as f64 / votes.len() as f64 * 100.0,
     );
 
     // What if most rooms abstain?
     let sparse = [0, 0, 1, 0, 0];
-    let result = FleetVote::majority(&sparse, 3);
+    let result = FleetVote::majority(&sparse, 3).unwrap();
     println!("Sparse vote: {} (quorum: {})",
         result.consensus,
         if result.quorum_met { "met" } else { "NOT met" },
@@ -167,7 +167,7 @@ fn main() {
 ```
 
 Output:
-```
+```text
 Majority vote: 1 (quorum: met)
 Consensus: 1 (60% positive)
 Sparse vote: 0 (quorum: NOT met)
@@ -184,8 +184,8 @@ use plato_ternary_bridge::compression::TernaryCompression;
 use plato_ternary_bridge::room_state::TernaryRoomState;
 
 fn main() {
-    let normal = TernaryRoomState::new(vec![0, 0, 0, 0]);
-    let anomaly = TernaryRoomState::new(vec![1, 0, -1, 0]);
+    let normal = TernaryRoomState::new(vec![0, 0, 0, 0]).unwrap();
+    let anomaly = TernaryRoomState::new(vec![1, 0, -1, 0]).unwrap();
 
     // Simulate 1000 ticks: 997 normal, 3 anomalous
     let mut history = Vec::new();
@@ -206,14 +206,14 @@ fn main() {
     println!("RLE: {} runs (from {} ticks)", rle.runs.len(), history.len());
 
     // Verify lossless
-    let restored = TernaryCompression::delta_decode(&delta);
+    let restored = TernaryCompression::delta_decode(&delta).unwrap();
     assert_eq!(restored, history);
     println!("Lossless: ✓");
 }
 ```
 
 Output:
-```
+```text
 Delta: 1000 entries (from 1000)
 RLE: 7 runs (from 1000 ticks)
 Lossless: ✓
@@ -226,19 +226,24 @@ Lossless: ✓
 Here's the full flow from sensor to compressed history:
 
 ```rust
+# use plato_ternary_bridge::alarm_ternary::TernaryAlarm;
+# use plato_ternary_bridge::compression::TernaryCompression;
+# use plato_ternary_bridge::room_state::TernaryRoomState;
+# use plato_ternary_bridge::threshold::TernaryThreshold;
 // 1. Read sensors → trits
 let thresholds = vec![TernaryThreshold::range(18.0, 26.0); 4];
-let state = TernaryRoomState::from_sensors(&[22.0, 30.0, 15.0, 25.0], &thresholds);
+let state = TernaryRoomState::from_sensors(&[22.0, 30.0, 15.0, 25.0], &thresholds).unwrap();
 // state.trits() == [0, 1, -1, 1]
 
 // 2. Evaluate alarm
-let alarm = TernaryAlarm::evaluate(state);
+let alarm = TernaryAlarm::evaluate(state.clone());
 // alarm.priority() == Medium (3 non-zero)
 
 // 3. Pack for transmission
 let packed = state.pack(); // 2 bytes for 4 sensors
 
 // 4. Accumulate history, then compress
+let history = vec![state.clone(), state];
 let compressed = TernaryCompression::rle_encode(&history);
 // Thousands of ticks → a handful of runs
 ```

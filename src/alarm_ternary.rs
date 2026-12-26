@@ -105,7 +105,9 @@ impl TernaryAlarm {
 
 impl std::fmt::Display for TernaryAlarm {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if !self.is_alarm() {
+        if self.state.is_empty() {
+            write!(f, "NO SENSORS")
+        } else if !self.is_alarm() {
             write!(f, "OK")
         } else {
             write!(
@@ -114,7 +116,15 @@ impl std::fmt::Display for TernaryAlarm {
                 self.priority,
                 self.alarmed_indices
                     .iter()
-                    .map(|&i| format!("{}:{}", i, if self.state.trits()[i] == 1 { "+1" } else { "-1" }))
+                    .map(|&i| format!(
+                        "{}:{}",
+                        i,
+                        if self.state.trits()[i] == 1 {
+                            "+1"
+                        } else {
+                            "-1"
+                        }
+                    ))
                     .collect::<Vec<_>>()
                     .join(","),
                 self.alarm_vector()
@@ -129,7 +139,7 @@ mod tests {
 
     #[test]
     fn no_alarm_all_zero() {
-        let state = TernaryRoomState::new(vec![0, 0, 0, 0]);
+        let state = TernaryRoomState::new(vec![0, 0, 0, 0]).unwrap();
         let alarm = TernaryAlarm::evaluate(state);
         assert!(!alarm.is_alarm());
         assert_eq!(alarm.priority(), AlarmPriority::None);
@@ -138,7 +148,7 @@ mod tests {
 
     #[test]
     fn single_sensor_alarm_positive() {
-        let state = TernaryRoomState::new(vec![0, 1, 0, 0]);
+        let state = TernaryRoomState::new(vec![0, 1, 0, 0]).unwrap();
         let alarm = TernaryAlarm::evaluate(state);
         assert!(alarm.is_alarm());
         assert_eq!(alarm.priority(), AlarmPriority::Low);
@@ -148,7 +158,7 @@ mod tests {
 
     #[test]
     fn single_sensor_alarm_negative() {
-        let state = TernaryRoomState::new(vec![0, 0, -1, 0]);
+        let state = TernaryRoomState::new(vec![0, 0, -1, 0]).unwrap();
         let alarm = TernaryAlarm::evaluate(state);
         assert!(alarm.is_alarm());
         assert_eq!(alarm.alarm_count(), 1);
@@ -157,7 +167,7 @@ mod tests {
 
     #[test]
     fn multi_sensor_alarm() {
-        let state = TernaryRoomState::new(vec![-1, 0, 1, -1]);
+        let state = TernaryRoomState::new(vec![-1, 0, 1, -1]).unwrap();
         let alarm = TernaryAlarm::evaluate(state);
         assert_eq!(alarm.alarm_count(), 3);
         assert_eq!(alarm.priority(), AlarmPriority::Medium);
@@ -166,7 +176,7 @@ mod tests {
 
     #[test]
     fn high_priority_alarm() {
-        let state = TernaryRoomState::new(vec![-1, 1, -1, 1, -1]);
+        let state = TernaryRoomState::new(vec![-1, 1, -1, 1, -1]).unwrap();
         let alarm = TernaryAlarm::evaluate(state);
         assert_eq!(alarm.alarm_count(), 5);
         assert_eq!(alarm.priority(), AlarmPriority::High);
@@ -174,14 +184,14 @@ mod tests {
 
     #[test]
     fn display_ok() {
-        let state = TernaryRoomState::new(vec![0, 0]);
+        let state = TernaryRoomState::new(vec![0, 0]).unwrap();
         let alarm = TernaryAlarm::evaluate(state);
         assert_eq!(format!("{}", alarm), "OK");
     }
 
     #[test]
     fn display_alarm() {
-        let state = TernaryRoomState::new(vec![1, 0, -1]);
+        let state = TernaryRoomState::new(vec![1, 0, -1]).unwrap();
         let alarm = TernaryAlarm::evaluate(state);
         let s = format!("{}", alarm);
         assert!(s.contains("ALARM"));

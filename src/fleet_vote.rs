@@ -4,6 +4,16 @@
 //! weighted vote, quorum requirements, and ternary consensus.
 
 /// Result of a fleet vote.
+use crate::{check_trit, TernaryError};
+
+fn check_weight(weight: f64) -> Result<(), TernaryError> {
+    if weight.is_finite() && weight >= 0.0 {
+        Ok(())
+    } else {
+        Err(TernaryError(format!("weight {weight} is not usable")))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoteResult {
     /// The consensus value: -1, 0, or +1.
@@ -37,14 +47,16 @@ pub struct RoomVote {
 }
 
 impl RoomVote {
-    pub fn new(vote: i8) -> Self {
-        assert!(vote == -1 || vote == 0 || vote == 1);
-        Self { vote, weight: 1.0 }
+    /// A vote of weight 1.
+    pub fn new(vote: i8) -> Result<Self, TernaryError> {
+        Self::with_weight(vote, 1.0)
     }
 
-    pub fn with_weight(vote: i8, weight: f64) -> Self {
-        assert!(vote == -1 || vote == 0 || vote == 1);
-        Self { vote, weight }
+    /// A weighted vote. The weight must be a finite number of at least 0.
+    pub fn with_weight(vote: i8, weight: f64) -> Result<Self, TernaryError> {
+        check_trit(vote)?;
+        check_weight(weight)?;
+        Ok(Self { vote, weight })
     }
 }
 
@@ -54,19 +66,19 @@ pub struct FleetVote;
 impl FleetVote {
     /// Simple majority vote. Ties → 0 (abstain).
     /// Requires quorum (minimum number of non-zero votes) to return non-zero.
-    pub fn majority(votes: &[i8], quorum: usize) -> VoteResult {
+    pub fn majority(votes: &[i8], quorum: usize) -> Result<VoteResult, TernaryError> {
         let mut counts = [0usize; 3]; // [-1, 0, +1]
         let mut non_zero = 0usize;
 
         for &v in votes {
-            let idx = (v + 1) as usize;
+            let idx = (check_trit(v)? + 1) as usize;
             counts[idx] += 1;
             if v != 0 {
                 non_zero += 1;
             }
         }
 
-        let quorum_met = non_zero >= quorum;
+        let quorum_met = !votes.is_empty() && non_zero >= quorum;
 
         let consensus = if !quorum_met {
             0
@@ -84,18 +96,19 @@ impl FleetVote {
             }
         };
 
-        VoteResult::new(consensus, votes.len(), counts, quorum_met)
+        Ok(VoteResult::new(consensus, votes.len(), counts, quorum_met))
     }
 
     /// Weighted vote. Each room has a weight. The option with the highest
     /// total weight wins. Ties → 0.
-    pub fn weighted(votes: &[RoomVote], quorum: usize) -> VoteResult {
+    pub fn weighted(votes: &[RoomVote], quorum: usize) -> Result<VoteResult, TernaryError> {
         let mut weights = [0.0f64; 3]; // [-1, 0, +1]
         let mut counts = [0usize; 3];
         let mut non_zero_count = 0usize;
 
         for rv in votes {
-            let idx = (rv.vote + 1) as usize;
+            check_weight(rv.weight)?;
+            let idx = (check_trit(rv.vote)? + 1) as usize;
             weights[idx] += rv.weight;
             counts[idx] += 1;
             if rv.vote != 0 {
@@ -103,7 +116,10 @@ impl FleetVote {
             }
         }
 
-        let quorum_met = non_zero_count >= quorum;
+        if !weights.iter().sum::<f64>().is_finite() {
+            return Err(TernaryError("the weights overflow".into()));
+        }
+        let quorum_met = !votes.is_empty() && non_zero_count >= quorum;
 
         let consensus = if !quorum_met {
             0
@@ -121,23 +137,23 @@ impl FleetVote {
             }
         };
 
-        VoteResult::new(consensus, votes.len(), counts, quorum_met)
+        Ok(VoteResult::new(consensus, votes.len(), counts, quorum_met))
     }
 
     /// Ternary consensus: require supermajority (>60%) of non-zero votes
     /// to agree. Otherwise → 0.
-    pub fn consensus(votes: &[i8], quorum: usize) -> VoteResult {
+    pub fn consensus(votes: &[i8], quorum: usize) -> Result<VoteResult, TernaryError> {
         let mut counts = [0usize; 3];
         let mut non_zero = 0usize;
 
         for &v in votes {
-            counts[(v + 1) as usize] += 1;
+            counts[(check_trit(v)? + 1) as usize] += 1;
             if v != 0 {
                 non_zero += 1;
             }
         }
 
-        let quorum_met = non_zero >= quorum;
+        let quorum_met = !votes.is_empty() && non_zero >= quorum;
 
         let consensus = if !quorum_met || non_zero == 0 {
             0
@@ -145,16 +161,16 @@ impl FleetVote {
             let pos_count = counts[2];
             let neg_count = counts[0];
 
-            if pos_count as f64 / non_zero as f64 > 0.6 {
+            if pos_count * 5 > non_zero * 3 {
                 1
-            } else if neg_count as f64 / non_zero as f64 > 0.6 {
+            } else if neg_count * 5 > non_zero * 3 {
                 -1
             } else {
                 0
             }
         };
 
-        VoteResult::new(consensus, votes.len(), counts, quorum_met)
+        Ok(VoteResult::new(consensus, votes.len(), counts, quorum_met))
     }
 }
 
@@ -165,7 +181,7 @@ mod tests {
     #[test]
     fn unanimous_agreement() {
         let votes = vec![1, 1, 1, 1];
-        let result = FleetVote::majority(&votes, 1);
+        let result = FleetVote::majority(&votes, 1).unwrap();
         assert_eq!(result.consensus, 1);
         assert!(result.quorum_met);
     }
@@ -173,21 +189,21 @@ mod tests {
     #[test]
     fn majority_with_minority() {
         let votes = vec![1, 1, 1, -1];
-        let result = FleetVote::majority(&votes, 1);
+        let result = FleetVote::majority(&votes, 1).unwrap();
         assert_eq!(result.consensus, 1);
     }
 
     #[test]
     fn tie_returns_zero() {
         let votes = vec![1, -1];
-        let result = FleetVote::majority(&votes, 1);
+        let result = FleetVote::majority(&votes, 1).unwrap();
         assert_eq!(result.consensus, 0);
     }
 
     #[test]
     fn quorum_not_met() {
         let votes = vec![1, 0, 0, 0];
-        let result = FleetVote::majority(&votes, 3);
+        let result = FleetVote::majority(&votes, 3).unwrap();
         assert_eq!(result.consensus, 0);
         assert!(!result.quorum_met);
     }
@@ -195,11 +211,11 @@ mod tests {
     #[test]
     fn weighted_vote() {
         let votes = vec![
-            RoomVote::with_weight(-1, 5.0),
-            RoomVote::with_weight(1, 1.0),
-            RoomVote::with_weight(1, 1.0),
+            RoomVote::with_weight(-1, 5.0).unwrap(),
+            RoomVote::with_weight(1, 1.0).unwrap(),
+            RoomVote::with_weight(1, 1.0).unwrap(),
         ];
-        let result = FleetVote::weighted(&votes, 1);
+        let result = FleetVote::weighted(&votes, 1).unwrap();
         // -1 has weight 5.0, +1 has weight 2.0 → -1 wins
         assert_eq!(result.consensus, -1);
     }
@@ -207,10 +223,10 @@ mod tests {
     #[test]
     fn weighted_tie_returns_zero() {
         let votes = vec![
-            RoomVote::with_weight(-1, 2.0),
-            RoomVote::with_weight(1, 2.0),
+            RoomVote::with_weight(-1, 2.0).unwrap(),
+            RoomVote::with_weight(1, 2.0).unwrap(),
         ];
-        let result = FleetVote::weighted(&votes, 1);
+        let result = FleetVote::weighted(&votes, 1).unwrap();
         assert_eq!(result.consensus, 0);
     }
 
@@ -218,7 +234,7 @@ mod tests {
     fn consensus_supermajority() {
         // 4 out of 5 non-zero = 80% → supermajority for +1
         let votes = vec![1, 1, 1, 1, -1];
-        let result = FleetVote::consensus(&votes, 1);
+        let result = FleetVote::consensus(&votes, 1).unwrap();
         assert_eq!(result.consensus, 1);
     }
 
@@ -226,14 +242,14 @@ mod tests {
     fn consensus_no_supermajority() {
         // 3 out of 5 = 60%, not > 60%
         let votes = vec![1, 1, 1, -1, -1];
-        let result = FleetVote::consensus(&votes, 1);
+        let result = FleetVote::consensus(&votes, 1).unwrap();
         assert_eq!(result.consensus, 0);
     }
 
     #[test]
     fn all_abstain() {
         let votes = vec![0, 0, 0, 0];
-        let result = FleetVote::majority(&votes, 1);
+        let result = FleetVote::majority(&votes, 1).unwrap();
         assert_eq!(result.consensus, 0);
         assert!(!result.quorum_met); // 0 non-zero votes
     }
@@ -241,7 +257,7 @@ mod tests {
     #[test]
     fn vote_result_counts() {
         let votes = vec![1, 1, -1, 0, 0];
-        let result = FleetVote::majority(&votes, 1);
+        let result = FleetVote::majority(&votes, 1).unwrap();
         assert_eq!(result.counts, [1, 2, 2]); // [-1, 0, +1]
         assert_eq!(result.total_votes, 5);
     }

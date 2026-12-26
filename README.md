@@ -33,7 +33,7 @@ The ternary representation is the bridge between raw sensor data and the alarm/c
 
 ## Architecture
 
-```
+```text
 ┌─────────────┐     ┌──────────────┐     ┌─────────────────┐     ┌──────────────┐
 │ Sensor Values│────▶│   Threshold   │────▶│ TernaryRoomState │────▶│ TernaryAlarm │
 │ (f64 × N)   │     │  Converter    │     │  (i8 × N packed) │     │ (evaluation) │
@@ -69,7 +69,7 @@ The ternary representation is the bridge between raw sensor data and the alarm/c
 
 A single point threshold. The simplest conversion:
 
-```
+```text
 value > threshold → +1
 value < threshold → -1
 value == threshold → 0
@@ -81,7 +81,7 @@ Use when you only care about one direction of deviation (e.g., CO₂ above 1000p
 
 A band `[low, high]`. Values inside the band are normal (0), outside are abnormal:
 
-```
+```text
 value < low  → -1
 value > high → +1
 otherwise   → 0
@@ -93,7 +93,7 @@ This is the most common threshold for environmental sensors — temperature betw
 
 Like RangeThreshold but with a **dead band** around the boundaries to prevent oscillation. When a sensor value is in the dead band, it retains its previous state instead of flipping:
 
-```
+```text
 value ≤ dead_low          → -1 (definite)
 value ≥ dead_high         → +1 (definite)
 low ≤ value ≤ high        → 0 (definite normal)
@@ -107,12 +107,12 @@ This prevents the rapid flapping that occurs when a value hovers right at a thre
 use plato_ternary_bridge::threshold::{to_trit, TernaryThreshold};
 
 let threshold = TernaryThreshold::dead_zone(18.0, 26.0, 16.0, 28.0, None);
-assert_eq!(to_trit(22.0, &threshold), 0);   // safe zone
-assert_eq!(to_trit(15.0, &threshold), -1);  // definite below
-assert_eq!(to_trit(27.0, &threshold), 0);   // dead band, no prev → 0
+assert_eq!(to_trit(22.0, &threshold).unwrap(), 0);   // safe zone
+assert_eq!(to_trit(15.0, &threshold).unwrap(), -1);  // definite below
+assert_eq!(to_trit(27.0, &threshold).unwrap(), 0);   // dead band, no prev → 0
 
 let with_prev = TernaryThreshold::dead_zone(18.0, 26.0, 16.0, 28.0, Some(1));
-assert_eq!(to_trit(27.0, &with_prev), 1);   // dead band, prev=+1 → stays +1
+assert_eq!(to_trit(27.0, &with_prev).unwrap(), 1);   // dead band, prev=+1 → stays +1
 ```
 
 ---
@@ -143,15 +143,15 @@ Two key metrics for comparing room states:
 ```rust
 use plato_ternary_bridge::room_state::TernaryRoomState;
 
-let room_a = TernaryRoomState::new(vec![1, 0, -1, 1, 0, -1, 1, 0]);
-let room_b = TernaryRoomState::new(vec![1, 0, 1, -1, 0, -1, 1, 0]);
+let room_a = TernaryRoomState::new(vec![1, 0, -1, 1, 0, -1, 1, 0]).unwrap();
+let room_b = TernaryRoomState::new(vec![1, 0, 1, -1, 0, -1, 1, 0]).unwrap();
 
-assert_eq!(room_a.hamming_distance(&room_b), 2);  // 2 positions differ
-assert_eq!(room_a.dot_product(&room_b), 1);        // net agreement = 1
+assert_eq!(room_a.hamming_distance(&room_b).unwrap(), 2);  // 2 positions differ
+assert_eq!(room_a.dot_product(&room_b).unwrap(), 1);        // net agreement = 1
 
 // Pack and round-trip
 let packed = room_a.pack();
-let unpacked = TernaryRoomState::unpack(packed, 8);
+let unpacked = TernaryRoomState::unpack(packed, 8).unwrap();
 assert_eq!(room_a, unpacked);
 ```
 
@@ -160,9 +160,16 @@ assert_eq!(room_a, unpacked);
 Room states display as `{-1,0,+1}` strings:
 
 ```rust
-let state = TernaryRoomState::new(vec![-1, 0, 1, 0]);
+# use plato_ternary_bridge::room_state::TernaryRoomState;
+let state = TernaryRoomState::new(vec![-1, 0, 1, 0]).unwrap();
 assert_eq!(format!("{}", state), "{-1,0,+1,0}");
 ```
+
+---
+
+### Readings that cannot be used
+
+A NaN reading, a threshold with its bounds out of order, a vote outside {-1, 0, +1} or sizes that do not match are errors (`TernaryError`, or `None` for `hamming_distance` and `dot_product`). A missing reading is never reported as normal. No votes never meet a quorum.
 
 ---
 
@@ -184,16 +191,16 @@ All voting methods support a quorum parameter — the minimum number of non-zero
 use plato_ternary_bridge::fleet_vote::FleetVote;
 
 // Majority: 3 votes +1, 1 vote -1
-let result = FleetVote::majority(&[1, 1, 1, -1], 1);
+let result = FleetVote::majority(&[1, 1, 1, -1], 1).unwrap();
 assert_eq!(result.consensus, 1);
 
 // Quorum not met: only 1 non-zero vote, need 3
-let result = FleetVote::majority(&[1, 0, 0, 0], 3);
+let result = FleetVote::majority(&[1, 0, 0, 0], 3).unwrap();
 assert_eq!(result.consensus, 0);
 assert!(!result.quorum_met);
 
 // Consensus: 4 out of 5 = 80% → supermajority for +1
-let result = FleetVote::consensus(&[1, 1, 1, 1, -1], 1);
+let result = FleetVote::consensus(&[1, 1, 1, 1, -1], 1).unwrap();
 assert_eq!(result.consensus, 1);
 ```
 
@@ -216,7 +223,7 @@ Each alarmed sensor has a **severity** — its trit value (-1 or +1) — indicat
 use plato_ternary_bridge::alarm_ternary::{TernaryAlarm, AlarmPriority};
 use plato_ternary_bridge::room_state::TernaryRoomState;
 
-let state = TernaryRoomState::new(vec![-1, 0, 1, -1]);
+let state = TernaryRoomState::new(vec![-1, 0, 1, -1]).unwrap();
 let alarm = TernaryAlarm::evaluate(state);
 
 assert!(alarm.is_alarm());
@@ -252,8 +259,8 @@ Both methods are **lossless** — decompression produces the exact original hist
 use plato_ternary_bridge::compression::TernaryCompression;
 use plato_ternary_bridge::room_state::TernaryRoomState;
 
-let normal = TernaryRoomState::new(vec![0, 0, 0, 0]);
-let anomaly = TernaryRoomState::new(vec![1, 0, -1, 0]);
+let normal = TernaryRoomState::new(vec![0, 0, 0, 0]).unwrap();
+let anomaly = TernaryRoomState::new(vec![1, 0, -1, 0]).unwrap();
 
 let history = vec![
     normal.clone(), normal.clone(), normal.clone(),
@@ -263,7 +270,7 @@ let history = vec![
 
 // Delta compression
 let compressed = TernaryCompression::delta_encode(&history).unwrap();
-let decompressed = TernaryCompression::delta_decode(&compressed);
+let decompressed = TernaryCompression::delta_decode(&compressed).unwrap();
 assert_eq!(decompressed, history);
 
 // RLE compression
@@ -285,7 +292,7 @@ assert_eq!(rle.runs.len(), 3);
 
 The flow is:
 
-```
+```text
 Plato Sensors → plato-ternary-bridge → ternary-types → plato-engine-block
                                       ↘ ternary-consensus (fleet voting)
 ```
@@ -300,12 +307,14 @@ Plato Sensors → plato-ternary-bridge → ternary-types → plato-engine-block
 // Threshold conversion
 use plato_ternary_bridge::threshold::{to_trit, TernaryThreshold};
 let t = TernaryThreshold::range(18.0, 26.0);
-let trit = to_trit(30.0, &t); // → +1
+let trit = to_trit(30.0, &t).unwrap(); // → +1
 
 // Room state
 use plato_ternary_bridge::room_state::TernaryRoomState;
-let state = TernaryRoomState::from_sensors(&[22.0, 30.0], &[t.clone(), t.clone()]);
+let state = TernaryRoomState::from_sensors(&[22.0, 30.0], &[t.clone(), t.clone()]).unwrap();
 let packed = state.pack();
+
+let history = vec![state.clone(), state.clone()];
 
 // Alarm
 use plato_ternary_bridge::alarm_ternary::TernaryAlarm;
@@ -313,12 +322,12 @@ let alarm = TernaryAlarm::evaluate(state);
 
 // Fleet voting
 use plato_ternary_bridge::fleet_vote::FleetVote;
-let result = FleetVote::majority(&[1, 1, -1, 0], 2);
+let result = FleetVote::majority(&[1, 1, -1, 0], 2).unwrap();
 
 // Compression
 use plato_ternary_bridge::compression::TernaryCompression;
 let compressed = TernaryCompression::delta_encode(&history).unwrap();
-let restored = TernaryCompression::delta_decode(&compressed);
+let restored = TernaryCompression::delta_decode(&compressed).unwrap();
 ```
 
 ---

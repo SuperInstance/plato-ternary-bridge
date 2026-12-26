@@ -1,9 +1,10 @@
 [package]
 repository = "https://github.com/SuperInstance/plato-ternary-bridge"
 name = "plato-ternary-bridge"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Bridges Plato room sensor values to ternary {-1, 0, +1} states for alarm evaluation, consensus voting, and compression"
 license = "MIT"
+exclude = ["**/__pycache__/", "*.egg-info/"]
 
 [dependencies]

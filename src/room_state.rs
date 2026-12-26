@@ -2,6 +2,7 @@
 //!
 //! Packs sensor trit values into a compact u32 representation (16 trits per u32).
 
+use crate::{check_trit, TernaryError};
 use std::fmt;
 
 /// Maximum number of trits storable in a u32 (2 bits per trit).
@@ -19,23 +20,37 @@ impl TernaryRoomState {
     ///
     /// # Panics
     /// Panics if any value is not in {-1, 0, +1} or if length exceeds MAX_TRITS.
-    pub fn new(trits: Vec<i8>) -> Self {
-        assert!(trits.len() <= MAX_TRITS, "too many trits for u32 packing");
-        for &t in &trits {
-            assert!(t == -1 || t == 0 || t == 1, "trit must be -1, 0, or +1");
+    pub fn new(trits: Vec<i8>) -> Result<Self, TernaryError> {
+        if trits.len() > MAX_TRITS {
+            return Err(TernaryError(format!(
+                "{} trits; at most {MAX_TRITS} fit",
+                trits.len()
+            )));
         }
-        Self { trits }
+        for &t in &trits {
+            check_trit(t)?;
+        }
+        Ok(Self { trits })
     }
 
     /// Create from sensor values and threshold configs.
-    pub fn from_sensors(values: &[f64], thresholds: &[crate::threshold::TernaryThreshold]) -> Self {
-        assert_eq!(values.len(), thresholds.len());
-        let trits: Vec<i8> = values
+    pub fn from_sensors(
+        values: &[f64],
+        thresholds: &[crate::threshold::TernaryThreshold],
+    ) -> Result<Self, TernaryError> {
+        if values.len() != thresholds.len() {
+            return Err(TernaryError(format!(
+                "{} readings for {} thresholds",
+                values.len(),
+                thresholds.len()
+            )));
+        }
+        let trits: Result<Vec<i8>, _> = values
             .iter()
             .zip(thresholds.iter())
             .map(|(v, t)| crate::threshold::to_trit(*v, t))
             .collect();
-        Self::new(trits)
+        Self::new(trits?)
     }
 
     /// Access the trit values.
@@ -70,42 +85,45 @@ impl TernaryRoomState {
     }
 
     /// Unpack from a u32 and a known number of trits.
-    pub fn unpack(packed: u32, count: usize) -> Self {
-        assert!(count <= MAX_TRITS);
-        let mut trits = Vec::with_capacity(count);
-        for i in 0..count {
-            let bits = (packed >> (i * 2)) & 0b11;
-            let t = match bits {
-                0b00 => 0,
-                0b01 => 1,
-                0b11 => -1,
-                _ => 0, // 0b10 unused, default to 0
-            };
-            trits.push(t);
+    pub fn unpack(packed: u32, count: usize) -> Result<Self, TernaryError> {
+        if count > MAX_TRITS {
+            return Err(TernaryError(format!(
+                "{count} trits; at most {MAX_TRITS} fit"
+            )));
         }
-        Self { trits }
+        let trits: Result<Vec<i8>, _> = (0..count)
+            .map(|i| match (packed >> (i * 2)) & 0b11 {
+                0b00 => Ok(0),
+                0b01 => Ok(1),
+                0b11 => Ok(-1),
+                _ => Err(TernaryError(format!("bits 10 at trit {i} mean nothing"))),
+            })
+            .collect();
+        Ok(Self { trits: trits? })
     }
 
     /// Compute Hamming distance (count of differing trits) between two room states.
-    pub fn hamming_distance(&self, other: &TernaryRoomState) -> usize {
-        assert_eq!(self.len(), other.len());
-        self.trits
-            .iter()
-            .zip(other.trits.iter())
-            .filter(|(a, b)| a != b)
-            .count()
+    pub fn hamming_distance(&self, other: &TernaryRoomState) -> Option<usize> {
+        (self.len() == other.len()).then(|| {
+            self.trits
+                .iter()
+                .zip(other.trits.iter())
+                .filter(|(a, b)| a != b)
+                .count()
+        })
     }
 
     /// Compute ternary dot product (sum of a_i * b_i).
     /// Returns a value in [-N, +N] where N = number of trits.
     /// High positive = strong agreement, high negative = strong disagreement.
-    pub fn dot_product(&self, other: &TernaryRoomState) -> i32 {
-        assert_eq!(self.len(), other.len());
-        self.trits
-            .iter()
-            .zip(other.trits.iter())
-            .map(|(a, b)| (*a as i32) * (*b as i32))
-            .sum()
+    pub fn dot_product(&self, other: &TernaryRoomState) -> Option<i32> {
+        (self.len() == other.len()).then(|| {
+            self.trits
+                .iter()
+                .zip(other.trits.iter())
+                .map(|(a, b)| i32::from(*a) * i32::from(*b))
+                .sum()
+        })
     }
 }
 
@@ -134,7 +152,7 @@ mod tests {
 
     #[test]
     fn create_from_trits() {
-        let state = TernaryRoomState::new(vec![-1, 0, 1, 0, -1, 1, 0, 0]);
+        let state = TernaryRoomState::new(vec![-1, 0, 1, 0, -1, 1, 0, 0]).unwrap();
         assert_eq!(state.len(), 8);
         assert_eq!(state.trits(), &[-1, 0, 1, 0, -1, 1, 0, 0]);
     }
@@ -142,62 +160,62 @@ mod tests {
     #[test]
     fn pack_round_trip() {
         let trits = vec![-1, 0, 1, 0, -1, 1, 0, 0];
-        let state = TernaryRoomState::new(trits.clone());
+        let state = TernaryRoomState::new(trits.clone()).unwrap();
         let packed = state.pack();
-        let unpacked = TernaryRoomState::unpack(packed, trits.len());
+        let unpacked = TernaryRoomState::unpack(packed, trits.len()).unwrap();
         assert_eq!(state, unpacked);
     }
 
     #[test]
     fn pack_all_zeros() {
-        let state = TernaryRoomState::new(vec![0, 0, 0, 0]);
+        let state = TernaryRoomState::new(vec![0, 0, 0, 0]).unwrap();
         assert_eq!(state.pack(), 0u32);
     }
 
     #[test]
     fn pack_all_negative() {
-        let state = TernaryRoomState::new(vec![-1, -1, -1, -1]);
+        let state = TernaryRoomState::new(vec![-1, -1, -1, -1]).unwrap();
         let packed = state.pack();
         assert_eq!(packed, 0b11111111u32);
     }
 
     #[test]
     fn hamming_distance_same() {
-        let a = TernaryRoomState::new(vec![-1, 0, 1, 0]);
-        assert_eq!(a.hamming_distance(&a), 0);
+        let a = TernaryRoomState::new(vec![-1, 0, 1, 0]).unwrap();
+        assert_eq!(a.hamming_distance(&a).unwrap(), 0);
     }
 
     #[test]
     fn hamming_distance_different() {
-        let a = TernaryRoomState::new(vec![-1, 0, 1, 0]);
-        let b = TernaryRoomState::new(vec![1, 0, -1, 1]);
-        assert_eq!(a.hamming_distance(&b), 3);
+        let a = TernaryRoomState::new(vec![-1, 0, 1, 0]).unwrap();
+        let b = TernaryRoomState::new(vec![1, 0, -1, 1]).unwrap();
+        assert_eq!(a.hamming_distance(&b).unwrap(), 3);
     }
 
     #[test]
     fn dot_product_agreement() {
-        let a = TernaryRoomState::new(vec![1, 1, 1, 1]);
-        assert_eq!(a.dot_product(&a), 4);
+        let a = TernaryRoomState::new(vec![1, 1, 1, 1]).unwrap();
+        assert_eq!(a.dot_product(&a).unwrap(), 4);
     }
 
     #[test]
     fn dot_product_disagreement() {
-        let a = TernaryRoomState::new(vec![1, 1, 1, 1]);
-        let b = TernaryRoomState::new(vec![-1, -1, -1, -1]);
-        assert_eq!(a.dot_product(&b), -4);
+        let a = TernaryRoomState::new(vec![1, 1, 1, 1]).unwrap();
+        let b = TernaryRoomState::new(vec![-1, -1, -1, -1]).unwrap();
+        assert_eq!(a.dot_product(&b).unwrap(), -4);
     }
 
     #[test]
     fn dot_product_mixed() {
-        let a = TernaryRoomState::new(vec![1, 0, -1, 1]);
-        let b = TernaryRoomState::new(vec![1, 0, -1, -1]);
+        let a = TernaryRoomState::new(vec![1, 0, -1, 1]).unwrap();
+        let b = TernaryRoomState::new(vec![1, 0, -1, -1]).unwrap();
         // 1*1 + 0*0 + (-1)*(-1) + 1*(-1) = 1 + 0 + 1 - 1 = 1
-        assert_eq!(a.dot_product(&b), 1);
+        assert_eq!(a.dot_product(&b).unwrap(), 1);
     }
 
     #[test]
     fn display_format() {
-        let state = TernaryRoomState::new(vec![-1, 0, 1, 0]);
+        let state = TernaryRoomState::new(vec![-1, 0, 1, 0]).unwrap();
         assert_eq!(format!("{}", state), "{-1,0,+1,0}");
     }
 
@@ -209,7 +227,7 @@ mod tests {
             TernaryThreshold::range(18.0, 26.0), // 30 above → +1
             TernaryThreshold::range(18.0, 26.0), // 18 at boundary → 0
         ];
-        let state = TernaryRoomState::from_sensors(&values, &thresholds);
+        let state = TernaryRoomState::from_sensors(&values, &thresholds).unwrap();
         assert_eq!(state.trits(), &[0, 1, 0]);
     }
 }
